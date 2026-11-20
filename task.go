@@ -12,8 +12,10 @@ type TaskState string
 
 const (
 	StatePending    TaskState = "Pending"
+	StateQueued     TaskState = "Queued"
 	StateProcessing TaskState = "Processing"
 	StateCompleted  TaskState = "Completed"
+	StateFailed     TaskState = "Failed"
 )
 
 type Result struct {
@@ -27,6 +29,7 @@ type Task struct {
 	Input  string
 	State  TaskState
 	Result *Result
+	Error  string
 }
 
 type Processor interface {
