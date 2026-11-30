@@ -1,184 +1,378 @@
 
-# SIS Project — Text Analyzer
+# SIS — Text Analyzer
 
-## Overview
+Individual cumulative project for the Golang Application Development course.
 
-An in-memory Go application that analyzes text using concurrent task processing.
+## Project Overview
 
-The project extends Checkpoint 1 with a worker pool, a bounded channel-based queue, and synchronization of shared data.
+Text Analyzer is a concurrent task-processing application that analyzes text and calculates:
 
-The application counts words, Unicode characters, and lines in submitted text.
+- Number of words
+- Number of characters, including Unicode characters
+- Number of lines
 
-## Features
+The application supports both an HTTP API and a command-line interface.
 
-- Create tasks with unique IDs
-- Validate input and reject empty text
-- Store tasks and results in memory
-- Retrieve tasks by ID
-- Count words, Unicode characters, and lines
-- Process tasks asynchronously
-- Use a fixed worker pool
-- Use a bounded task queue
-- Reject submissions when the queue is full
-- Prevent duplicate task processing
-- Synchronize shared task data
-- Handle processing errors
-- Support safe worker shutdown
-- Run unit and concurrency tests
+## Checkpoint 1 — Core Go
 
-## Task Lifecycle
+- Text analysis and input validation
+- Task creation and unique identifiers
+- In-memory task and result storage
+- Interfaces and error handling
+- Task lifecycle management
+- Automated unit tests
 
-The asynchronous task lifecycle is:
+## Checkpoint 2 — Concurrent Processing
 
-Pending -> Queued -> Processing -> Completed
+- Concurrent processing using goroutines
+- Fixed-size worker pool
+- Bounded task queue using a buffered channel
+- Thread-safe shared state
+- Duplicate submission prevention
+- Queue overflow handling
+- Controlled worker termination
+- Concurrent behavior testing
 
-If processing fails:
+## Checkpoint 3 — Application Integration
 
-Processing -> Failed
+- HTTP API using the standard net/http package
+- JSON request and response handling
+- HTTP status codes and error responses
+- Context cancellation
+- Processing timeouts
+- Application-level graceful shutdown
+- HTTP and integration testing
+- Preservation of previous checkpoint functionality
 
-States:
+## Requirements
 
-- Pending: task created but not submitted
-- Queued: task accepted into the queue
-- Processing: a worker is processing the task
-- Completed: processing finished successfully
-- Failed: processing returned an error
+- Go 1.27
+- No external dependencies
 
-Only Pending tasks can be submitted.
+## Project Structure
 
-Duplicate submissions and invalid state transitions return ErrInvalidState.
+| File | Responsibility |
+|---|---|
+| main.go | HTTP server startup and application shutdown |
+| cli.go | Command-line interface |
+| task.go | Task models, interfaces and text analysis |
+| service.go | Task storage, synchronization and context integration |
+| worker.go | Worker pool, queue and worker shutdown |
+| http.go | HTTP handlers and JSON responses |
+| task_test.go | Core functionality tests |
+| worker_test.go | Concurrent processing tests |
+| http_test.go | HTTP API tests |
+| context_test.go | Context cancellation and timeout tests |
+| shutdown_test.go | Graceful shutdown tests |
+| integration_test.go | Integration tests |
+| go.mod | Go module configuration |
 
-Checkpoint 1 synchronous processing is preserved through ProcessTask.
+## Application Architecture
 
-## Worker Pool
+HTTP Client
+|
+HTTP Handlers
+|
+Service
+|
+Bounded Queue (Channel)
+|
+Worker Pool
+|
+Text Analyzer
+|
+Task Result Storage
+
+HTTP handlers submit tasks to the existing worker pool.
+They do not perform text analysis directly.
+
+## Worker Pool and Queue
 
 The application uses:
 
-- Worker count: 2
-- Queue capacity: 3
-- Queue type: buffered channel
-- Processing mode: asynchronous
+- 2 worker goroutines
+- A buffered channel with capacity 3
+- Asynchronous task submission
+- Non-blocking queue submission
 
-Workers continuously receive task IDs from the shared queue.
+Workers receive task IDs from the channel and process tasks independently.
 
-Each worker processes tasks independently and stores results in the corresponding task.
+When the queue is full, submission is rejected.
+The rejected task remains in the Pending state and can be submitted again through the service layer.
 
-The number of workers remains fixed.
+The HTTP API returns 503 Service Unavailable when the queue is full.
 
-## Bounded Queue
+## Task Lifecycle
 
-The queue has a maximum capacity of 3 waiting tasks.
+Pending -> Queued -> Processing -> Completed
 
-If the queue is full, SubmitTask returns ErrQueueFull.
+Processing -> Failed
 
-The rejected task remains in the Pending state and can be submitted again later.
+- Pending: the task has been created.
+- Queued: the task is waiting for a worker.
+- Processing: a worker is processing the task.
+- Completed: processing finished successfully.
+- Failed: processing returned an error or was canceled.
 
-Submission does not wait for task processing to finish.
+The synchronous processing method from Checkpoint 1 is also preserved.
 
 ## Synchronization
 
 The application uses:
 
-- sync.RWMutex to protect task storage, task states, and results
-- sync.Mutex to synchronize service lifecycle operations
-- sync.WaitGroup to coordinate active processing and worker termination
-- Channels to distribute tasks between workers
+- sync.RWMutex to protect shared tasks and results.
+- sync.Mutex to synchronize service lifecycle operations.
+- sync.WaitGroup to track active processing and workers.
+- sync.Once to initialize shutdown waiting only once.
+- Channels for communication between goroutines.
 
-GetTask returns a snapshot of the task, including a copy of its result.
+Task snapshots are returned instead of exposing mutable internal task objects.
 
-Workers perform text analysis outside the task-storage lock.
+Locks are not held during text analysis.
 
-## Shutdown
+## Context and Timeouts
 
-Shutdown stops accepting new tasks and safely closes the queue.
+The TextAnalyzer implements context-aware processing.
 
-Workers finish previously accepted tasks before terminating.
+Each processing operation receives a context with a timeout of 5 seconds.
 
-The service waits for workers and active synchronous operations to finish.
+The analyzer checks context cancellation during processing.
 
-Shutdown can be called multiple times safely.
+If processing is canceled or its deadline is exceeded:
 
-After shutdown, new task creation and processing requests are rejected with ErrServiceStopped.
+- The task moves to Failed.
+- The error message is stored.
+- No successful result is stored.
 
-## Requirements
+Background processing uses a service-level context rather than the HTTP request context.
 
-- Go 1.27
+An accepted task continues processing even if the client disconnects.
 
-## Run the Application
+A request that is already canceled before task creation is rejected.
+
+Legacy processors without context support are preserved for backward compatibility, but cannot be interrupted during their execution.
+
+
+## Building the Application
+
+Build the executable:
+
+```bash
+go build .
+```
+
+## Running the Application
+
+Start the HTTP server:
 
 ```bash
 go run .
 ```
 
-## Available Commands
+Server address:
 
-Enter text and press Enter on an empty line to submit a task.
+http://127.0.0.1:8080
 
-Check task status:
-
-```text
-status 1
-```
-
-Exit:
-
-```text
-exit
-```
-
-## Example
-
-```text
-Text Analyzer - Concurrent Processing
-Commands: status <id>, exit
-
-Enter text (empty line to submit, 'exit' to quit):
-Hello Go world
-
-Task submitted: ID=1
-Use 'status 1' to check the result.
-
-Enter text (empty line to submit, 'exit' to quit):
-status 1
-
-Task ID: 1
-State: Completed
-Result: {Words:3 Characters:14 Lines:1}
-```
-
-Because processing is asynchronous, a task may initially be Queued or Processing when its status is requested.
-
-## Run Tests
+Start the command-line interface:
 
 ```bash
-go test ./...
+go run . cli
 ```
 
-## Race Detection
+CLI commands:
 
-```bash
-go test -race ./...
+- Enter text and submit it with an empty line.
+- Use status followed by the task ID to retrieve its state.
+- Use exit to terminate the application.
+
+## HTTP API
+
+### POST /tasks
+
+Creates and asynchronously submits a text analysis task.
+
+Example request:
+
+```json
+{
+  "input": "Hello Go world"
+}
 ```
 
-## Code Quality Checks
+Example response — 202 Accepted:
+
+```json
+{
+  "id": 1,
+  "status": "Queued"
+}
+```
+
+The returned status may also be Processing or Completed because workers execute concurrently.
+
+### GET /tasks/{id}
+
+Retrieves the current task state and its result.
+
+Example response — 200 OK:
+
+```json
+{
+  "id": 1,
+  "input": "Hello Go world",
+  "status": "Completed",
+  "result": {
+    "words": 3,
+    "characters": 14,
+    "lines": 1
+  }
+}
+```
+
+## PowerShell Examples
+
+Create a task:
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8080/tasks" -Method Post -ContentType "application/json" -Body '{"input":"Hello Go world"}'
+```
+
+Retrieve a task:
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8080/tasks/1" -Method Get | ConvertTo-Json -Depth 5
+```
+
+Retrieve a nonexistent task:
+
+```powershell
+curl.exe -i http://127.0.0.1:8080/tasks/999
+```
+
+## HTTP Status Codes
+
+| Code | Meaning |
+|---|---|
+| 200 | Task retrieved successfully |
+| 202 | Task accepted for processing |
+| 400 | Invalid input, JSON or task ID |
+| 404 | Task not found |
+| 405 | Unsupported HTTP method |
+| 408 | Request context canceled |
+| 409 | Invalid task state |
+| 503 | Queue full or service unavailable |
+| 504 | Context deadline exceeded in the HTTP handler |
+| 500 | Unexpected internal error |
+
+Application-level errors are returned in JSON format.
+
+Example:
+
+```json
+{
+  "error": "task not found"
+}
+```
+
+Unsupported HTTP methods are handled by the standard HTTP router.
+
+The maximum HTTP request body size is 1 MiB.
+
+## Graceful Shutdown
+
+The application handles interrupt and termination signals.
+
+Press Ctrl+C to stop the HTTP server.
+
+During shutdown:
+
+1. The service stops accepting new tasks.
+2. The task queue is closed.
+3. The HTTP server stops accepting new connections.
+4. Workers finish previously accepted tasks.
+5. The application waits for active processing to finish.
+
+The application has a shutdown timeout of 10 seconds.
+
+If the shutdown deadline is exceeded, the service cancels its processing context and reports an error.
+
+Repeated shutdown calls are safe.
+
+## Automated Testing
+
+The project includes tests for:
+
+- Input validation
+- Text analysis correctness
+- Task creation and retrieval
+- Task lifecycle
+- Concurrent task processing
+- Duplicate submission prevention
+- Queue overflow
+- Concurrent access to shared state
+- HTTP endpoints
+- JSON responses
+- HTTP error handling
+- Context cancellation
+- Processing timeouts
+- Graceful shutdown
+- Shutdown deadline
+- Repeated shutdown
+- Asynchronous HTTP submission
+- Request context independence
+
+Run all tests:
 
 ```bash
-gofmt -l .
+go test ./... -count=1
+```
+
+Run HTTP tests:
+
+```bash
+go test -run TestHTTP -v -count=1
+```
+
+Run context tests:
+
+```bash
+go test -run TestContext -v -count=1
+```
+
+Run shutdown tests:
+
+```bash
+go test -run TestShutdown -v -count=1
+```
+
+Run static analysis:
+
+```bash
 go vet ./...
-go test ./...
-go test -race ./...
 ```
 
-gofmt -l . should produce no output.
+Run the race detector:
 
-## Project Structure
-
-- main.go — command-line application
-- task.go — task model, states, and text analyzer
-- service.go — task storage, synchronization, and synchronous processing
-- worker.go — worker pool, bounded queue, and shutdown
-- task_test.go — Checkpoint 1 unit tests
-- worker_test.go — Checkpoint 2 concurrency tests
-- go.mod — Go module configuration
-- README.md — project documentation
+```bash
+go test -race ./... -count=1
 ```
+
+Run repeated race detector checks:
+
+```bash
+go test -race ./... -count=10 -timeout 120s
+```
+
+## Limitations
+
+- Tasks and results are stored in memory.
+- Data is not preserved after application restart.
+- The HTTP server is available locally.
+- The worker pool and queue have fixed sizes.
+- The HTTP API does not expose a retry endpoint for rejected tasks.
+
+## Implementation Status
+
+- Checkpoint 1: Core Go — Completed
+- Checkpoint 2: Concurrent Processing — Completed
+- Checkpoint 3: Application Integration — Completed

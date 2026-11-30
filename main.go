@@ -1,111 +1,112 @@
 package main
 
 import (
-	"bufio"
-	"fmt"
+	"context"
+	"errors"
+	"log"
+	"net/http"
 	"os"
-	"strconv"
-	"strings"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+const (
+	serverAddress   = "127.0.0.1:8080"
+	shutdownTimeout = 10 * time.Second
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "cli" {
+		runCLI()
+		return
+	}
+
+	if err := runServer(); err != nil {
+		log.Println("Application error:", err)
+		os.Exit(1)
+	}
+}
+
+func runServer() error {
 	service := NewService(TextAnalyzer{})
 	service.StartWorkers()
-	defer service.Shutdown()
 
-	scanner := bufio.NewScanner(os.Stdin)
-
-	fmt.Println("Text Analyzer - Concurrent Processing")
-	fmt.Println("Commands: status <id>, exit")
-
-	for {
-		fmt.Println("\nEnter text (empty line to submit, 'exit' to quit):")
-
-		var lines []string
-
-		for {
-			if !scanner.Scan() {
-				if err := scanner.Err(); err != nil {
-					fmt.Println("Input error:", err)
-				}
-				return
-			}
-
-			line := scanner.Text()
-
-			if len(lines) == 0 {
-				command := strings.TrimSpace(line)
-
-				if command == "exit" {
-					fmt.Println("Goodbye!")
-					return
-				}
-
-				if command == "status" ||
-					strings.HasPrefix(command, "status ") {
-
-					fields := strings.Fields(command)
-
-					if len(fields) != 2 {
-						fmt.Println("Usage: status <id>")
-						break
-					}
-
-					id, err := strconv.Atoi(fields[1])
-					if err != nil || id <= 0 {
-						fmt.Println("Invalid task ID")
-						break
-					}
-
-					task, err := service.GetTask(id)
-					if err != nil {
-						fmt.Println("Error:", err)
-						break
-					}
-
-					fmt.Printf("Task ID: %d\n", task.ID)
-					fmt.Printf("State: %s\n", task.State)
-
-					if task.Result != nil {
-						fmt.Printf("Result: %+v\n", *task.Result)
-					}
-
-					if task.Error != "" {
-						fmt.Println("Error:", task.Error)
-					}
-
-					break
-				}
-			}
-
-			if line == "" {
-				break
-			}
-
-			lines = append(lines, line)
-		}
-
-		if len(lines) == 0 {
-			continue
-		}
-
-		input := strings.Join(lines, "\n")
-
-		task, err := service.CreateTask(input)
-		if err != nil {
-			fmt.Println("Error:", err)
-			continue
-		}
-
-		if err := service.SubmitTask(task.ID); err != nil {
-			fmt.Println("Error:", err)
-			continue
-		}
-
-		fmt.Printf("Task submitted: ID=%d\n", task.ID)
-		fmt.Printf(
-			"Use 'status %d' to check the result.\n",
-			task.ID,
-		)
+	server := &http.Server{
+		Addr:              serverAddress,
+		Handler:           NewHandler(service),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
 	}
+
+	signalContext, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	serverErrors := make(chan error, 1)
+
+	go func() {
+		log.Println("Text Analyzer HTTP API")
+		log.Println("Server listening on http://" + serverAddress)
+		log.Println("Press Ctrl+C to stop the server")
+
+		serverErrors <- server.ListenAndServe()
+	}()
+
+	var serverErr error
+
+	select {
+	case <-signalContext.Done():
+		log.Println("Shutdown signal received")
+
+	case err := <-serverErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			serverErr = err
+		}
+	}
+
+	stop()
+
+	shutdownContext, cancel := context.WithTimeout(
+		context.Background(),
+		shutdownTimeout,
+	)
+	defer cancel()
+
+	shutdownErr := shutdownApplication(
+		shutdownContext,
+		server,
+		service,
+	)
+
+	if shutdownErr != nil {
+		log.Println("Shutdown error:", shutdownErr)
+	} else {
+		log.Println("HTTP server and workers stopped successfully")
+	}
+
+	return errors.Join(serverErr, shutdownErr)
+}
+
+func shutdownApplication(
+	ctx context.Context,
+	server *http.Server,
+	service *Service,
+) error {
+	service.BeginShutdown()
+
+	httpErr := server.Shutdown(ctx)
+
+	if httpErr != nil {
+		_ = server.Close()
+	}
+
+	workerErr := service.ShutdownContext(ctx)
+
+	return errors.Join(httpErr, workerErr)
 }

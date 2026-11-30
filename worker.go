@@ -1,6 +1,9 @@
 package main
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 var (
 	ErrQueueFull         = errors.New("task queue is full")
@@ -51,7 +54,10 @@ func (s *Service) processQueuedTask(id int) {
 
 	s.mu.Unlock()
 
-	result, err := s.processor.Process(input)
+	result, err := s.processWithContext(
+		s.processingContext,
+		input,
+	)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -104,16 +110,39 @@ func (s *Service) SubmitTask(id int) error {
 	}
 }
 
-func (s *Service) Shutdown() {
+func (s *Service) BeginShutdown() {
 	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
 
 	if !s.stopped {
 		s.stopped = true
 		close(s.queue)
 	}
 
-	s.lifecycleMu.Unlock()
+	s.shutdownOnce.Do(func() {
+		go func() {
+			s.workerWG.Wait()
+			s.activeWG.Wait()
 
-	s.workerWG.Wait()
-	s.activeWG.Wait()
+			s.cancelProcessing()
+			close(s.shutdownDone)
+		}()
+	})
+}
+
+func (s *Service) ShutdownContext(ctx context.Context) error {
+	s.BeginShutdown()
+
+	select {
+	case <-s.shutdownDone:
+		return nil
+
+	case <-ctx.Done():
+		s.cancelProcessing()
+		return ctx.Err()
+	}
+}
+
+func (s *Service) Shutdown() {
+	_ = s.ShutdownContext(context.Background())
 }

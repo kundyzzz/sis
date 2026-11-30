@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
+	"time"
 )
+
+const defaultProcessingTimeout = 5 * time.Second
 
 var (
 	ErrTaskNotFound = errors.New("task not found")
@@ -25,14 +29,27 @@ type Service struct {
 
 	workersStarted bool
 	stopped        bool
+
+	processingTimeout time.Duration
+
+	processingContext context.Context
+	cancelProcessing  context.CancelFunc
+	shutdownOnce      sync.Once
+	shutdownDone      chan struct{}
 }
 
 func NewService(processor Processor) *Service {
+	ctx, cancel := context.WithCancel(context.Background())
+
 	return &Service{
-		tasks:     make(map[int]*Task),
-		nextID:    1,
-		processor: processor,
-		queue:     make(chan int, queueCapacity),
+		tasks:             make(map[int]*Task),
+		nextID:            1,
+		processor:         processor,
+		queue:             make(chan int, queueCapacity),
+		processingTimeout: defaultProcessingTimeout,
+		processingContext: ctx,
+		cancelProcessing:  cancel,
+		shutdownDone:      make(chan struct{}),
 	}
 }
 
@@ -108,7 +125,10 @@ func (s *Service) ProcessTask(id int) error {
 
 	defer s.activeWG.Done()
 
-	result, err := s.processor.Process(input)
+	result, err := s.processWithContext(
+		s.processingContext,
+		input,
+	)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -140,4 +160,34 @@ func cloneTask(task *Task) *Task {
 	}
 
 	return &copied
+}
+
+func (s *Service) processWithContext(
+	parent context.Context,
+	input string,
+) (Result, error) {
+	ctx, cancel := context.WithTimeout(
+		parent,
+		s.processingTimeout,
+	)
+	defer cancel()
+
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	var result Result
+	var err error
+
+	if processor, ok := s.processor.(ContextProcessor); ok {
+		result, err = processor.ProcessContext(ctx, input)
+	} else {
+		result, err = s.processor.Process(input)
+	}
+
+	if contextErr := ctx.Err(); contextErr != nil {
+		return Result{}, contextErr
+	}
+
+	return result, err
 }

@@ -1,9 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
-	"unicode/utf8"
+	"unicode"
 )
 
 var ErrEmptyInput = errors.New("text cannot be empty")
@@ -19,35 +20,83 @@ const (
 )
 
 type Result struct {
-	Words      int
-	Characters int
-	Lines      int
+	Words      int `json:"words"`
+	Characters int `json:"characters"`
+	Lines      int `json:"lines"`
 }
 
 type Task struct {
-	ID     int
-	Input  string
-	State  TaskState
-	Result *Result
-	Error  string
+	ID     int       `json:"id"`
+	Input  string    `json:"input"`
+	State  TaskState `json:"status"`
+	Result *Result   `json:"result,omitempty"`
+	Error  string    `json:"error,omitempty"`
 }
 
 type Processor interface {
 	Process(input string) (Result, error)
 }
 
+type ContextProcessor interface {
+	ProcessContext(ctx context.Context, input string) (Result, error)
+}
+
 type TextAnalyzer struct{}
 
 func (a TextAnalyzer) Process(input string) (Result, error) {
-	if strings.TrimSpace(input) == "" {
-		return Result{}, ErrEmptyInput
+	return a.ProcessContext(context.Background(), input)
+}
+
+func (a TextAnalyzer) ProcessContext(
+	ctx context.Context,
+	input string,
+) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
 	}
 
 	result := Result{
-		Words:      len(strings.Fields(input)),
-		Characters: utf8.RuneCountInString(input),
-		Lines:      strings.Count(input, "\n") + 1,
+		Lines: 1,
+	}
+
+	inWord := false
+
+	for _, char := range input {
+		select {
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		default:
+		}
+
+		result.Characters++
+
+		if char == '\n' {
+			result.Lines++
+		}
+
+		if unicode.IsSpace(char) {
+			inWord = false
+		} else if !inWord {
+			result.Words++
+			inWord = true
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	if result.Words == 0 {
+		return Result{}, ErrEmptyInput
 	}
 
 	return result, nil
+}
+
+func validateInput(input string) error {
+	if strings.TrimSpace(input) == "" {
+		return ErrEmptyInput
+	}
+
+	return nil
 }
